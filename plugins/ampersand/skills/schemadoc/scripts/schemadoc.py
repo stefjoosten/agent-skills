@@ -393,11 +393,26 @@ POP_RE = re.compile(
 PAIR_RE = re.compile(r"\(\s*\"([^\"]*)\"\s*,\s*\"([^\"]*)\"\s*\)")
 ENFORCE_RE = re.compile(r"\bENFORCE\s+([A-Za-z_][\w.]*)(?:\s*\[[^\]]*\])?\s*(:=|>:|:<)")
 ROLE_RE = re.compile(r"\bROLE\s+([^\n]+?)\s+MAINTAINS\s+([^\n]+)")
+# The declaration of an interface. Since Ampersand 6 it carries no FOR of its own: the roles stand in its
+# use, `INTERFACE i ON Ctx [FROM "file"] [FOR roles]` (IFC_USE_RE). Ampersand 6.1 also allows the shorthand
+# `INTERFACE i ON Ctx FOR roles : term`, and Ampersand 5 the form `INTERFACE i FOR roles : term`.
 IFC_RE = re.compile(
     r"\b(?:TRANSACTIONAL\s+)?(INTERFACE|API)\s+(\"[^\"]+\"|[A-Za-z_]\w*)"
     r"(?:\s+LABEL\s+\"[^\"]+\")?"
+    r"(?:\s+ON\s+[A-Za-z_]\w*(?:\s+FROM\s+\"[^\"]*\")?)?"
+    r"(?:\s+LABEL\s+\"[^\"]+\")?"
     r"(?:\s+FOR\s+([^:\n]+))?"
     r"\s*:")
+# The use of an interface without its declaration (Ampersand 6): no colon follows on the same line.
+IFC_USE_RE = re.compile(
+    r"^[ \t]*INTERFACE\s+(\"[^\"]+\"|[A-Za-z_]\w*)\s+ON\s+[A-Za-z_]\w*"
+    r"(?:\s+FROM\s+\"[^\"]*\")?(?:[ \t]+FOR[ \t]+([^:\n]+?))?[ \t]*$", re.M)
+
+
+def role_names(term: str) -> list:
+    """The role names in the role term after FOR. Ampersand 6 combines roles with `,`, `\\/`, `/\\` and `-`;
+    a role below a named role (ROLE ... ISA ...) is not expanded here."""
+    return [t for t in re.split(r"\s*(?:,|\\/|/\\|-)\s*", term.strip()) if t]
 PATTERN_RE = re.compile(r"\bPATTERN\s+(\"[^\"]+\"|[A-Za-z_][\w]*)")
 CONTEXT_RE = re.compile(r"\bCONTEXT\s+(\"[^\"]+\"|[A-Za-z_][\w]*)")
 CRUD_RE = re.compile(r"\b([cC][rR][uU][dD])\b")
@@ -432,6 +447,13 @@ def parse(paths, default_crud="cRud", context_override=None):
     texts = {}
     for p in paths:
         texts[p] = strip_comments(Path(p).read_text(encoding="utf-8"))
+
+    # The roles of an interface, from its uses (Ampersand 6). A use may stand in another file than
+    # its declaration, so all files are read first.
+    ifc_use_roles = {}  # interface name -> roles
+    for text in texts.values():
+        for m in IFC_USE_RE.finditer(text):
+            ifc_use_roles.setdefault(unquote(m.group(1)), []).extend(role_names(m.group(2) or ""))
 
     rule_purpose = {}   # rule label -> PURPOSE RULE body, toegekend na het lezen van de regels
     cons = {}           # name -> Con
@@ -705,7 +727,7 @@ def parse(paths, default_crud="cRud", context_override=None):
 
         for m in IFC_RE.finditer(text):
             ifc = unquote(m.group(2))
-            roles = [t.strip() for t in (m.group(3) or "").split(",") if t.strip()]
+            roles = role_names(m.group(3) or "") + ifc_use_roles.get(ifc, [])
             body = window(text, m.end())
             # Fields: split on commas/braces; associate a crud annotation with
             # the relations/concepts in the same field fragment. A field shows
